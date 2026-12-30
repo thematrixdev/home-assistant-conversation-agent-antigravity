@@ -42,8 +42,8 @@ Home Assistant Assist
 ### 2. Enable Home Assistant's Built-in MCP Server
 
 1. Go to **Settings → Devices & services → Add integration → Model Context Protocol Server**.
-2. Select the **Assist** LLM API and ensure **Read-only** is **disabled** if you want device control.
-3. Create a dedicated Long-Lived Access Token in Home Assistant (a non-admin user token works when MCP `require_admin` is disabled).
+2. Select **only** the **Assist** LLM API (keep `all_llm_apis` disabled) and ensure **Read-only** is **disabled** (read + write Assist tools are required by `/health`).
+3. Create a dedicated **non-admin** Long-Lived Access Token in Home Assistant (works when MCP `require_admin` is disabled).
 
 ### 3. Install `agy` and `agy-bridge` on the Home Assistant Host
 

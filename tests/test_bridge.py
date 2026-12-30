@@ -696,3 +696,37 @@ async def _test_kill_process_group_kills_sigterm_ignoring_descendant(tmp_path: P
     await agy_bridge.kill_process_group(proc, grace_sec=0.2)
     with pytest.raises(ProcessLookupError):
         os.kill(desc_pid, 0)
+
+
+def test_nul_byte_in_message_rejected_400_before_sse(tmp_path: Path) -> None:
+    asyncio.run(_test_nul_byte_in_message_rejected_400_before_sse(tmp_path))
+
+
+async def _test_nul_byte_in_message_rejected_400_before_sse(tmp_path: Path) -> None:
+    fake_agy = _make_fake_agy(tmp_path, "import sys; sys.exit(0)")
+    cfg = agy_bridge.BridgeConfig(
+        host="127.0.0.1",
+        port=0,
+        token="secret-token",
+        agy_bin=str(fake_agy),
+        settings_path=str(tmp_path / "settings.json"),
+        workspace=str(tmp_path),
+        mcp_config_path=str(tmp_path / "nonexistent.json"),
+    )
+    server, port, _ = await _start_bridge(cfg)
+    try:
+        req = {
+            "entry_id": "entry1",
+            "boot_nonce": "nonce1",
+            "caller_key": "user:admin",
+            "conversation_id": "conv-nul",
+            "is_new_session": True,
+            "expected_turn": 0,
+            "message": "Temperature?\x00",
+        }
+        status, body = await _http_request(port, "POST", "/v1/chat/stream", body=req)
+        assert status == 400
+        assert b"HTTP/1.1 500" not in body
+    finally:
+        server.close()
+        await server.wait_closed()

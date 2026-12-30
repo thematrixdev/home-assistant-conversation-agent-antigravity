@@ -353,7 +353,18 @@ async def kill_process_group(proc: asyncio.subprocess.Process, grace_sec: float 
                     pass
 
     if proc.returncode is None:
-        await proc.wait()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+        except asyncio.TimeoutError:
+            pass
+
+    # Close pipe transports so a backpressured/filled pipe cannot stall cleanup
+    transport = getattr(proc, "_transport", None)
+    if transport is not None:
+        try:
+            transport.close()
+        except Exception:
+            pass
 
     kill_deadline = time.monotonic() + 1.0
     while _pgid_alive(pgid) and time.monotonic() < kill_deadline:
@@ -449,9 +460,14 @@ class AgyBridgeServer:
         if ha_entry.get("disabled") is True:
             return "homeassistant MCP server is disabled"
         tools_cfg = ha_entry.get("tools") if isinstance(ha_entry.get("tools"), dict) else {}
+        enabled_tools = ha_entry.get("enabledTools")
         disabled_tools = set(ha_entry.get("disabledTools") or [])
         for disallowed in DISALLOWED_ADMIN_TOOLS:
-            if disallowed in tools_cfg and disallowed not in disabled_tools:
+            if isinstance(enabled_tools, list) and disallowed not in enabled_tools:
+                continue
+            if disallowed in disabled_tools:
+                continue
+            if disallowed in tools_cfg:
                 return f"disallowed admin tool {disallowed} configured in MCP config"
         return None
 
@@ -606,8 +622,9 @@ class AgyBridgeServer:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         body: bytes,
-    ) -> bool:
-        """Handle POST /v1/chat/stream. Returns True once SSE headers have been sent."""
+        req_state: dict[str, bool],
+    ) -> None:
+        """Handle POST /v1/chat/stream, marking req_state['sse_started'] before writing SSE."""
         try:
             payload = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -617,7 +634,7 @@ class AgyBridgeServer:
                 "Bad Request",
                 {"error": "invalid JSON body"},
             )
-            return False
+            return
 
         if not isinstance(payload, dict):
             await self._send_json(
@@ -626,7 +643,7 @@ class AgyBridgeServer:
                 "Bad Request",
                 {"error": "JSON body must be an object"},
             )
-            return False
+            return
 
         entry_id = str(payload.get("entry_id") or "").strip()
         boot_nonce = str(payload.get("boot_nonce") or "").strip()
@@ -641,6 +658,16 @@ class AgyBridgeServer:
         effort = str(payload.get("effort") or "").strip() or None
         timeout_val = payload.get("timeout", self.config.default_timeout)
 
+        str_fields = [entry_id, boot_nonce, caller_key, conversation_id, system_prompt]
+        if isinstance(message, str):
+            str_fields.append(message)
+        if isinstance(area_name, str):
+            str_fields.append(area_name)
+        if model:
+            str_fields.append(model)
+        if effort:
+            str_fields.append(effort)
+
         if (
             not entry_id
             or not boot_nonce
@@ -651,6 +678,7 @@ class AgyBridgeServer:
             or type(is_new_session) is not bool
             or type(expected_turn) is not int
             or expected_turn < 0
+            or any("\x00" in val for val in str_fields)
         ):
             await self._send_json(
                 writer,
@@ -658,7 +686,7 @@ class AgyBridgeServer:
                 "Bad Request",
                 {"error": "missing or invalid required fields"},
             )
-            return False
+            return
 
         try:
             timeout_sec = max(5.0, min(float(timeout_val), 300.0))
@@ -673,11 +701,12 @@ class AgyBridgeServer:
                 "Service Unavailable",
                 {"error": policy_err},
             )
-            return False
+            return
 
         area_str = str(area_name).strip() if isinstance(area_name, str) and area_name.strip() else None
         session_key = (entry_id, boot_nonce, caller_key, conversation_id)
 
+        req_state["sse_started"] = True
         await self._start_sse(writer)
 
         async def _watch_client_eof() -> bool:
@@ -703,10 +732,10 @@ class AgyBridgeServer:
                     await lock_task
                 except asyncio.CancelledError:
                     pass
-                return True
+                return
             lock_acquired = await lock_task
             if eof_task.done() or reader.at_eof() or writer.is_closing():
-                return True
+                return
 
             existing = self.sessions.get(session_key)
             resume_agy_id: str | None = None
@@ -724,7 +753,7 @@ class AgyBridgeServer:
                         )
                     )
                     await writer.drain()
-                    return True
+                    return
                 if existing is not None:
                     code = (
                         "session_uncertain"
@@ -744,7 +773,7 @@ class AgyBridgeServer:
                         )
                     )
                     await writer.drain()
-                    return True
+                    return
                 self.sessions.put(
                     session_key,
                     SessionRecord(
@@ -783,7 +812,7 @@ class AgyBridgeServer:
                         )
                     )
                     await writer.drain()
-                    return True
+                    return
                 resume_agy_id = existing.agy_id
                 prev_turns = existing.completed_turns
                 # Pre-execution invalidation: mark uncertain BEFORE spawning resumed turn
@@ -818,7 +847,7 @@ class AgyBridgeServer:
                 prev_turns=prev_turns,
                 timeout_sec=timeout_sec,
             )
-            return True
+            return
         finally:
             if not eof_task.done():
                 eof_task.cancel()
@@ -1063,7 +1092,7 @@ class AgyBridgeServer:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
-        sse_started = False
+        req_state = {"sse_started": False}
         try:
             try:
                 raw_request_line = await asyncio.wait_for(reader.readline(), timeout=10.0)
@@ -1117,7 +1146,7 @@ class AgyBridgeServer:
                     )
                     return
                 body = await asyncio.wait_for(reader.readexactly(content_length), timeout=15.0)
-                sse_started = await self._handle_chat_stream(reader, writer, body)
+                await self._handle_chat_stream(reader, writer, body, req_state)
                 return
 
             await self._send_json(writer, 404, "Not Found", {"error": "not found"})
@@ -1126,7 +1155,7 @@ class AgyBridgeServer:
         except Exception:
             LOGGER.exception("Unhandled error in agy-bridge request handler")
             try:
-                if sse_started:
+                if req_state["sse_started"]:
                     writer.write(
                         _format_sse(
                             {

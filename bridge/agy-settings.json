@@ -8,6 +8,7 @@
     ],
     "deny": [
       "mcp(homeassistant/homeassistant__call_action)",
+      "mcp(homeassistant/config__*)",
       "command(*)",
       "read_file(*)",
       "write_file(*)",
