@@ -130,13 +130,13 @@ def _install_ha_stubs() -> None:
     config_entries_mod.OptionsFlow = OptionsFlow
 
     const_mod.Platform = Platform
+    const_mod.MATCH_ALL = "*"
     core_mod.HomeAssistant = object
     core_mod.callback = lambda fn: fn
     exc_mod.HomeAssistantError = HomeAssistantError
     ep_mod.AddConfigEntryEntitiesCallback = Any
     intent_mod.IntentResponse = IntentResponse
     intent_mod.IntentResponseErrorCode = IntentResponseErrorCode
-    util_mod.MATCH_ALL = "*"
 
     aiohttp_mod.async_get_clientsession = MagicMock()
     ar_mod.async_get = MagicMock()
@@ -420,3 +420,39 @@ async def _test_setup_unload_and_health_validation() -> None:
     bad_ctx.__aexit__ = AsyncMock(return_value=False)
     aiohttp_client.async_get_clientsession.return_value.get = MagicMock(return_value=bad_ctx)
     assert await validate_bridge_health(hass, "http://127.0.0.1:8788", "tok") == "not_ready"
+
+
+def test_done_validation_rejects_bad_turn_missing_id_and_trailing_data() -> None:
+    asyncio.run(_test_done_validation_rejects_bad_turn_missing_id_and_trailing_data())
+
+
+async def _test_done_validation_rejects_bad_turn_missing_id_and_trailing_data() -> None:
+    entity = AgyConversationEntity(_make_entry())
+    hass = MagicMock()
+    hass.auth.async_get_user = AsyncMock(return_value=MagicMock(id="u1", is_active=True, is_admin=True))
+    entity.hass = hass
+    er.async_get.return_value.async_get.return_value = None
+    dr.async_get.return_value.async_get.return_value = None
+
+    bad_streams = [
+        # Missing agy_conversation_id
+        b'data: {"type":"delta","text":"hi"}\n\ndata: {"type":"done","completed_turns":1}\n\n',
+        # Wrong completed_turns (expected 1, got 9)
+        b'data: {"type":"delta","text":"hi"}\n\ndata: {"type":"done","agy_conversation_id":"a1","completed_turns":9}\n\n',
+        # Delta after done
+        b'data: {"type":"delta","text":"hi"}\n\ndata: {"type":"done","agy_conversation_id":"a1","completed_turns":1}\n\ndata: {"type":"delta","text":" extra"}\n\n',
+        # Truncated trailing frame after done
+        b'data: {"type":"delta","text":"hi"}\n\ndata: {"type":"done","agy_conversation_id":"a1","completed_turns":1}\n\ndata: {"type":"trunc',
+    ]
+
+    for idx, raw in enumerate(bad_streams):
+        session = MagicMock()
+        session.post = MagicMock(return_value=_FakeStreamResp(200, [raw]))
+        aiohttp_client.async_get_clientsession.return_value = session
+        chat_log = ChatLog(f"conv-bad-{idx}")
+        res = await entity._async_handle_message(
+            ConversationInput("hi", MagicMock(user_id="u1"), f"conv-bad-{idx}"),
+            chat_log,
+        )
+        assert chat_log.committed == []
+        assert res.response.error_code == "unknown"

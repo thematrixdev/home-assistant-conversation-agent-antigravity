@@ -74,7 +74,6 @@ Home Assistant Assist
      AGY_BIN=/usr/local/bin/agy
      AGY_SETTINGS_PATH=/var/lib/agy-assist/agy-settings.json
      AGY_WORKSPACE=/var/lib/agy-assist/workspace
-     AGY_MCP_CONFIG_PATH=/var/lib/agy-assist/.gemini/config/mcp_config.json
      ```
    - Install `bridge/systemd/agy-bridge.service` to `/etc/systemd/system/agy-bridge.service`, then run:
      ```bash

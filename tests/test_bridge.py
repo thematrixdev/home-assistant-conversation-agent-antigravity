@@ -503,3 +503,196 @@ async def _test_cancelled_turn0_kills_subprocess_and_blocks_retry_without_spawn(
     finally:
         server.close()
         await server.wait_closed()
+
+
+def test_malformed_session_field_types_rejected_400(tmp_path: Path) -> None:
+    asyncio.run(_test_malformed_session_field_types_rejected_400(tmp_path))
+
+
+async def _test_malformed_session_field_types_rejected_400(tmp_path: Path) -> None:
+    fake_agy = _make_fake_agy(tmp_path, "import sys; sys.exit(0)")
+    cfg = agy_bridge.BridgeConfig(
+        host="127.0.0.1",
+        port=0,
+        token="secret-token",
+        agy_bin=str(fake_agy),
+        settings_path=str(tmp_path / "settings.json"),
+        workspace=str(tmp_path),
+        mcp_config_path=str(tmp_path / "nonexistent.json"),
+    )
+    server, port, _ = await _start_bridge(cfg)
+    try:
+        bad_req = {
+            "entry_id": "entry1",
+            "boot_nonce": "nonce1",
+            "caller_key": "user:admin",
+            "conversation_id": "conv-bad-types",
+            "is_new_session": "false",
+            "expected_turn": False,
+            "message": "hi",
+        }
+        status, _ = await _http_request(port, "POST", "/v1/chat/stream", body=bad_req)
+        assert status == 400
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+def test_large_tool_event_over_64kb_succeeds(tmp_path: Path) -> None:
+    asyncio.run(_test_large_tool_event_over_64kb_succeeds(tmp_path))
+
+
+async def _test_large_tool_event_over_64kb_succeeds(tmp_path: Path) -> None:
+    fake_agy = _make_fake_agy(
+        tmp_path,
+        """
+        import json
+        big = "X" * 100000
+        print(json.dumps({"event": "init", "conversation_id": "agy-big"}), flush=True)
+        print(json.dumps({"event": "step_update", "step_update": {"conversation_id": "agy-big", "step_type": "tool", "tool_name": "homeassistant__GetLiveContext", "tool_info": {"output": big}}}), flush=True)
+        print(json.dumps({"event": "step_update", "step_update": {"conversation_id": "agy-big", "step_type": "agent_response", "text_delta": "24 degrees."}}), flush=True)
+        print(json.dumps({"event": "result", "result": {"conversation_id": "agy-big", "status": "SUCCESS", "response": "24 degrees."}}), flush=True)
+        """,
+    )
+    cfg = agy_bridge.BridgeConfig(
+        host="127.0.0.1",
+        port=0,
+        token="secret-token",
+        agy_bin=str(fake_agy),
+        settings_path=str(tmp_path / "settings.json"),
+        workspace=str(tmp_path),
+        mcp_config_path=str(tmp_path / "nonexistent.json"),
+    )
+    server, port, _ = await _start_bridge(cfg)
+    try:
+        req = {
+            "entry_id": "entry1",
+            "boot_nonce": "nonce1",
+            "caller_key": "user:admin",
+            "conversation_id": "conv-big",
+            "is_new_session": True,
+            "expected_turn": 0,
+            "message": "what is the temperature",
+        }
+        status, body = await _http_request(port, "POST", "/v1/chat/stream", body=req)
+        assert status == 200
+        events = _parse_sse(body)
+        assert [e["text"] for e in events if e["type"] == "delta"] == ["24 degrees."]
+        assert any(e["type"] == "done" and e["completed_turns"] == 1 for e in events)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+def test_queued_continuation_disconnect_before_lock_never_spawns(tmp_path: Path) -> None:
+    asyncio.run(_test_queued_continuation_disconnect_before_lock_never_spawns(tmp_path))
+
+
+async def _test_queued_continuation_disconnect_before_lock_never_spawns(tmp_path: Path) -> None:
+    count_file = tmp_path / "spawn_count.txt"
+    fake_agy = _make_fake_agy(
+        tmp_path,
+        f"""
+        import json, time
+        with open({str(count_file)!r}, "a", encoding="utf-8") as fh:
+            fh.write("1\\n")
+        time.sleep(0.3)
+        print(json.dumps({{"event": "init", "conversation_id": "agy-q"}}), flush=True)
+        print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-q", "status": "SUCCESS", "response": "ok"}}}}), flush=True)
+        """,
+    )
+    cfg = agy_bridge.BridgeConfig(
+        host="127.0.0.1",
+        port=0,
+        token="secret-token",
+        agy_bin=str(fake_agy),
+        settings_path=str(tmp_path / "settings.json"),
+        workspace=str(tmp_path),
+        mcp_config_path=str(tmp_path / "nonexistent.json"),
+    )
+    server, port, _ = await _start_bridge(cfg)
+    try:
+        req1 = {
+            "entry_id": "entry1",
+            "boot_nonce": "nonce1",
+            "caller_key": "user:admin",
+            "conversation_id": "conv-q",
+            "is_new_session": True,
+            "expected_turn": 0,
+            "message": "turn 1",
+        }
+        req2 = {
+            **req1,
+            "is_new_session": False,
+            "expected_turn": 1,
+            "message": "turn 2",
+        }
+        t1 = asyncio.create_task(_http_request(port, "POST", "/v1/chat/stream", body=req1))
+        await asyncio.sleep(0.05)
+
+        # Queue req2, wait for SSE headers, then disconnect while req1 still holds lock
+        r2, w2 = await asyncio.open_connection("127.0.0.1", port)
+        raw2 = json.dumps(req2).encode("utf-8")
+        w2.write(
+            (
+                "POST /v1/chat/stream HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "Authorization: Bearer secret-token\r\n"
+                "Content-Type: application/json\r\n"
+                f"Content-Length: {len(raw2)}\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("ascii")
+            + raw2
+        )
+        await w2.drain()
+        await r2.readline()
+        w2.close()
+        await w2.wait_closed()
+
+        status1, body1 = await t1
+        assert status1 == 200
+        assert any(e["type"] == "done" for e in _parse_sse(body1))
+        await asyncio.sleep(0.1)
+        assert len(count_file.read_text(encoding="utf-8").splitlines()) == 1
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+def test_kill_process_group_kills_sigterm_ignoring_descendant(tmp_path: Path) -> None:
+    asyncio.run(_test_kill_process_group_kills_sigterm_ignoring_descendant(tmp_path))
+
+
+async def _test_kill_process_group_kills_sigterm_ignoring_descendant(tmp_path: Path) -> None:
+    desc_pid_file = tmp_path / "desc.pid"
+    script = _make_fake_agy(
+        tmp_path,
+        f"""
+        import subprocess, sys, time
+        child = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "open({str(desc_pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(30)",
+            ]
+        )
+        time.sleep(30)
+        """,
+    )
+    proc = await asyncio.create_subprocess_exec(
+        str(script),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    for _ in range(40):
+        if desc_pid_file.exists():
+            break
+        await asyncio.sleep(0.05)
+    assert desc_pid_file.exists()
+    desc_pid = int(desc_pid_file.read_text(encoding="utf-8").strip())
+
+    await agy_bridge.kill_process_group(proc, grace_sec=0.2)
+    with pytest.raises(ProcessLookupError):
+        os.kill(desc_pid, 0)

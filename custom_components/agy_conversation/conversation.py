@@ -20,6 +20,7 @@ from homeassistant.components.conversation import (
     ConversationInput,
     ConversationResult,
 )
+from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
@@ -30,7 +31,6 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.util import MATCH_ALL
 
 from . import AgyConfigEntry
 from .const import (
@@ -207,6 +207,7 @@ class AgyConversationEntity(ConversationEntity):
         self,
         payload: dict[str, Any],
         timeout_sec: int,
+        expected_turn: int,
     ) -> tuple[str, int]:
         """Call agy-bridge SSE endpoint, buffering deltas until verified `done`."""
         base_url = str(self._cfg(CONF_BASE_URL, "")).rstrip("/")
@@ -223,6 +224,32 @@ class AgyConversationEntity(ConversationEntity):
         deltas: list[str] = []
         received_done = False
         completed_turns = 0
+
+        def _process_events(events: list[dict[str, Any]]) -> None:
+            nonlocal received_done, completed_turns
+            for event in events:
+                if received_done:
+                    raise HomeAssistantError("Unexpected SSE event received after terminal done")
+                etype = event.get("type")
+                if etype == "delta":
+                    piece = event.get("text")
+                    if isinstance(piece, str):
+                        deltas.append(piece)
+                elif etype == "done":
+                    agy_id = event.get("agy_conversation_id")
+                    turns = event.get("completed_turns")
+                    if not isinstance(agy_id, str) or not agy_id.strip():
+                        raise HomeAssistantError("Missing agy_conversation_id in done event")
+                    if type(turns) is not int or turns != expected_turn + 1:
+                        raise HomeAssistantError(
+                            f"Unexpected completed_turns {turns!r} (expected {expected_turn + 1})"
+                        )
+                    received_done = True
+                    completed_turns = turns
+                elif etype == "error":
+                    code = str(event.get("code") or "bridge_error")
+                    msg = str(event.get("message") or "Bridge error")
+                    raise HomeAssistantError(f"{code}: {msg}")
 
         try:
             async with session.post(
@@ -244,22 +271,7 @@ class AgyConversationEntity(ConversationEntity):
                     except UnicodeDecodeError as err:
                         raise HomeAssistantError(f"Invalid UTF-8 in SSE stream: {err}") from err
                     events, text_buffer = parse_sse_events(text_buffer)
-                    for event in events:
-                        etype = event.get("type")
-                        if etype == "delta":
-                            piece = event.get("text")
-                            if isinstance(piece, str):
-                                deltas.append(piece)
-                        elif etype == "done":
-                            turns = event.get("completed_turns")
-                            if not isinstance(turns, int) or turns < 1:
-                                raise HomeAssistantError("Invalid completed_turns in done event")
-                            received_done = True
-                            completed_turns = turns
-                        elif etype == "error":
-                            code = str(event.get("code") or "bridge_error")
-                            msg = str(event.get("message") or "Bridge error")
-                            raise HomeAssistantError(f"{code}: {msg}")
+                    _process_events(events)
 
                 try:
                     text_buffer += decoder.decode(b"", final=True)
@@ -267,22 +279,9 @@ class AgyConversationEntity(ConversationEntity):
                     raise HomeAssistantError(f"Truncated UTF-8 in SSE stream: {err}") from err
                 if text_buffer:
                     events, text_buffer = parse_sse_events(text_buffer)
-                    for event in events:
-                        etype = event.get("type")
-                        if etype == "delta":
-                            piece = event.get("text")
-                            if isinstance(piece, str):
-                                deltas.append(piece)
-                        elif etype == "done":
-                            turns = event.get("completed_turns")
-                            if not isinstance(turns, int) or turns < 1:
-                                raise HomeAssistantError("Invalid completed_turns in done event")
-                            received_done = True
-                            completed_turns = turns
-                        elif etype == "error":
-                            code = str(event.get("code") or "bridge_error")
-                            msg = str(event.get("message") or "Bridge error")
-                            raise HomeAssistantError(f"{code}: {msg}")
+                    _process_events(events)
+                if text_buffer.strip():
+                    raise HomeAssistantError("Incomplete trailing SSE frame at EOF")
         except HomeAssistantError:
             raise
         except (aiohttp.ClientError, TimeoutError) as err:
@@ -347,7 +346,11 @@ class AgyConversationEntity(ConversationEntity):
         }
 
         try:
-            reply_text, completed_turns = await self._call_bridge(payload, timeout_sec)
+            reply_text, completed_turns = await self._call_bridge(
+                payload,
+                timeout_sec,
+                expected_turn,
+            )
         except HomeAssistantError as err:
             LOGGER.warning("agy-bridge turn failed for %s: %s", chat_log.conversation_id, err)
             self._set_session(
