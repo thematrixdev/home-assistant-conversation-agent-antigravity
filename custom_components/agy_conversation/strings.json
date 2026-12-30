@@ -1,0 +1,52 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Antigravity Bridge",
+        "description": "Configure the local agy-bridge endpoint and authentication token.",
+        "data": {
+          "base_url": "Bridge URL",
+          "api_token": "Bridge Bearer Token",
+          "model": "Model",
+          "effort": "Reasoning effort",
+          "timeout": "Request timeout (seconds)",
+          "require_admin": "Require admin user for API/UI calls",
+          "allow_local_satellites": "Allow local Assist satellites",
+          "system_prompt": "System prompt"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot reach the bridge /health endpoint.",
+      "invalid_auth": "Invalid bridge bearer token.",
+      "not_ready": "Bridge is reachable but Antigravity auth or Home Assistant MCP read/write tools are not ready.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This Antigravity bridge endpoint is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Antigravity Conversation Options",
+        "data": {
+          "base_url": "Bridge URL",
+          "api_token": "Bridge Bearer Token",
+          "model": "Model",
+          "effort": "Reasoning effort",
+          "timeout": "Request timeout (seconds)",
+          "require_admin": "Require admin user for API/UI calls",
+          "allow_local_satellites": "Allow local Assist satellites",
+          "system_prompt": "System prompt"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot reach the bridge /health endpoint.",
+      "invalid_auth": "Invalid bridge bearer token.",
+      "not_ready": "Bridge is reachable but Antigravity auth or Home Assistant MCP read/write tools are not ready.",
+      "unknown": "Unexpected error."
+    }
+  }
+}

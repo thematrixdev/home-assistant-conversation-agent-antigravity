@@ -1,0 +1,17 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/settings.json",
+  "toolPermission": "request-review",
+  "allowNonWorkspaceAccess": false,
+  "permissions": {
+    "allow": [
+      "mcp(homeassistant/*)"
+    ],
+    "deny": [
+      "command(*)",
+      "read_file(*)",
+      "write_file(*)",
+      "execute_url(*)",
+      "download_url(*)"
+    ]
+  }
+}
