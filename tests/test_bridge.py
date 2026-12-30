@@ -739,16 +739,21 @@ def test_locked_inflight_session_pinned_during_lru_eviction() -> None:
 async def _test_locked_inflight_session_pinned_during_lru_eviction() -> None:
     store = agy_bridge.SessionStore(max_sessions=3, ttl=3600.0)
     k0 = ("e", "b", "u", "inflight")
+    store.pin(k0)
+    store.pin(k0)  # simulate holder + queued waiter
     lock = store.lock_for(k0)
     await lock.acquire()
     try:
         store.put(k0, agy_bridge.SessionRecord("retired_uncertain", None, 0, 1.0))
+        lock.release()
+        store.unpin(k0)  # holder releases while waiter is still pinned during handoff
         for i in range(10):
             store.put(("e", "b", "u", f"other-{i}"), agy_bridge.SessionRecord("active", f"a-{i}", 1, 1.0))
-        # In-flight locked key must never be evicted
+        # Pinned key must survive eviction during lock handoff
         assert store.get(k0) is not None
+        assert store.lock_for(k0) is lock
     finally:
-        lock.release()
+        store.unpin(k0)
 
 
 def test_config_admin_prefix_rejected_in_health_and_local_policy(tmp_path: Path) -> None:

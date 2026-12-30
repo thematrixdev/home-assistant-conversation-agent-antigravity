@@ -110,6 +110,23 @@ class SessionStore:
         self._ttl = ttl
         self._records: OrderedDict[tuple[str, str, str, str], SessionRecord] = OrderedDict()
         self._locks: dict[tuple[str, str, str, str], asyncio.Lock] = {}
+        self._pin_counts: dict[tuple[str, str, str, str], int] = {}
+
+    def pin(self, key: tuple[str, str, str, str]) -> None:
+        self._pin_counts[key] = self._pin_counts.get(key, 0) + 1
+
+    def unpin(self, key: tuple[str, str, str, str]) -> None:
+        remaining = self._pin_counts.get(key, 0) - 1
+        if remaining > 0:
+            self._pin_counts[key] = remaining
+        else:
+            self._pin_counts.pop(key, None)
+
+    def _is_pinned(self, key: tuple[str, str, str, str]) -> bool:
+        if self._pin_counts.get(key, 0) > 0:
+            return True
+        lock = self._locks.get(key)
+        return lock is not None and lock.locked()
 
     def lock_for(self, key: tuple[str, str, str, str]) -> asyncio.Lock:
         lock = self._locks.get(key)
@@ -122,13 +139,11 @@ class SessionStore:
         expired = [
             key
             for key, rec in self._records.items()
-            if (now - rec.updated_at) > self._ttl
-            and not (self._locks.get(key) is not None and self._locks[key].locked())
+            if (now - rec.updated_at) > self._ttl and not self._is_pinned(key)
         ]
         for key in expired:
             self._records.pop(key, None)
-            lock = self._locks.get(key)
-            if lock is not None and not lock.locked():
+            if not self._is_pinned(key):
                 self._locks.pop(key, None)
 
     def get(self, key: tuple[str, str, str, str]) -> SessionRecord | None:
@@ -149,8 +164,7 @@ class SessionStore:
             evictable = [
                 old_key
                 for old_key in self._records
-                if old_key != key
-                and not (self._locks.get(old_key) is not None and self._locks[old_key].locked())
+                if old_key != key and not self._is_pinned(old_key)
             ]
             to_drop = len(self._records) - self._max_sessions
             for old_key in evictable[:to_drop]:
@@ -735,6 +749,7 @@ class AgyBridgeServer:
                 return True
 
         eof_task = asyncio.create_task(_watch_client_eof())
+        self.sessions.pin(session_key)
         lock = self.sessions.lock_for(session_key)
         lock_task = asyncio.create_task(lock.acquire())
         lock_acquired = False
@@ -872,6 +887,7 @@ class AgyBridgeServer:
             await asyncio.gather(eof_task, return_exceptions=True)
             if lock_acquired:
                 lock.release()
+            self.sessions.unpin(session_key)
 
     async def _run_agy_turn(
         self,
