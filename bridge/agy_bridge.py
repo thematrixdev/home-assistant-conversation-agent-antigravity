@@ -296,9 +296,30 @@ def evaluate_mcp_config_and_tools(
     disabled_tools = set(entry.get("disabledTools") or [])
     tools_cfg = entry.get("tools") if isinstance(entry.get("tools"), dict) else {}
 
+    if not isinstance(enabled_tools, list) or not enabled_tools:
+        return {
+            "mcp_ok": False,
+            "read_ready": False,
+            "write_ready": False,
+            "reason": "homeassistant MCP enabledTools allowlist is required",
+        }
+
+    configured_admin = [
+        name
+        for name in enabled_tools
+        if isinstance(name, str) and name not in disabled_tools and is_disallowed_admin_tool(name)
+    ]
+    if configured_admin:
+        return {
+            "mcp_ok": False,
+            "read_ready": False,
+            "write_ready": False,
+            "reason": f"disallowed admin MCP tool(s) in enabledTools ({', '.join(configured_admin)})",
+        }
+
     effective: list[str] = []
     for name in discovered_tools:
-        if isinstance(enabled_tools, list) and name not in enabled_tools:
+        if name not in enabled_tools:
             continue
         if name in disabled_tools:
             continue
@@ -476,9 +497,7 @@ class AgyBridgeServer:
         return True, None
 
     def _validate_local_mcp_policy(self) -> str | None:
-        """Fast local check on mcp_config.json before dispatching a turn."""
-        if not os.path.exists(self.config.mcp_config_path):
-            return None
+        """Fail-closed local check on mcp_config.json before dispatching a turn."""
         try:
             with open(self.config.mcp_config_path, "r", encoding="utf-8") as fh:
                 mcp_config = json.load(fh)
@@ -490,17 +509,17 @@ class AgyBridgeServer:
             return "homeassistant MCP server not configured"
         if ha_entry.get("disabled") is True:
             return "homeassistant MCP server is disabled"
-        tools_cfg = ha_entry.get("tools") if isinstance(ha_entry.get("tools"), dict) else {}
         enabled_tools = ha_entry.get("enabledTools")
+        if not isinstance(enabled_tools, list) or not enabled_tools:
+            return "homeassistant MCP enabledTools allowlist is required"
         disabled_tools = set(ha_entry.get("disabledTools") or [])
-        for tool_name in tools_cfg:
-            if not is_disallowed_admin_tool(tool_name):
-                continue
-            if isinstance(enabled_tools, list) and tool_name not in enabled_tools:
+        for tool_name in enabled_tools:
+            if not isinstance(tool_name, str):
                 continue
             if tool_name in disabled_tools:
                 continue
-            return f"disallowed admin tool {tool_name} configured in MCP config"
+            if is_disallowed_admin_tool(tool_name):
+                return f"disallowed admin tool {tool_name} configured in enabledTools"
         return None
 
     async def _handle_health(self, writer: asyncio.StreamWriter) -> None:

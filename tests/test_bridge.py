@@ -43,17 +43,21 @@ def _make_mcp_config(
     server_url: str,
     *,
     disabled: bool = False,
+    enabled_tools: list[str] | None = None,
     eager_tools: list[str] | None = None,
     disabled_tools: list[str] | None = None,
 ) -> Path:
     if eager_tools is None:
         eager_tools = list(LIVE_HA_2026_12_TOOLS)
+    if enabled_tools is None:
+        enabled_tools = list(LIVE_HA_2026_12_TOOLS)
     cfg = {
         "mcpServers": {
             "homeassistant": {
                 "serverUrl": server_url,
                 "headers": {"Authorization": "Bearer test-ha-token"},
                 "disabled": disabled,
+                "enabledTools": enabled_tools,
                 "disabledTools": disabled_tools or [],
                 "tools": {name: {"eager": True} for name in eager_tools},
             }
@@ -269,9 +273,13 @@ async def _test_health_read_write_and_eager_checks(tmp_path: Path) -> None:
             server.close()
             await server.wait_closed()
 
-    # 5. Admin-only homeassistant__call_action exposed -> 503 fail closed
+    # 5. Admin-only homeassistant__call_action in enabledTools -> 503 fail closed
     with _FakeMcpServer([*LIVE_HA_2026_12_TOOLS, "homeassistant__call_action"]) as admin_mcp_url:
-        mcp_cfg_admin = _make_mcp_config(tmp_path, admin_mcp_url)
+        mcp_cfg_admin = _make_mcp_config(
+            tmp_path,
+            admin_mcp_url,
+            enabled_tools=[*LIVE_HA_2026_12_TOOLS, "homeassistant__call_action"],
+        )
         cfg.mcp_config_path = str(mcp_cfg_admin)
         server, port, _ = await _start_bridge(cfg)
         try:
@@ -307,6 +315,7 @@ async def _test_chat_stream_multiturn_and_area_injection(tmp_path: Path) -> None
         print(json.dumps({{"event": "result", "result": {{"conversation_id": conv, "status": "SUCCESS", "response": "好的，已開燈。"}}}}), flush=True)
         """,
     )
+    mcp_cfg = _make_mcp_config(tmp_path, "http://127.0.0.1:1/api/mcp")
     cfg = agy_bridge.BridgeConfig(
         host="127.0.0.1",
         port=0,
@@ -314,7 +323,7 @@ async def _test_chat_stream_multiturn_and_area_injection(tmp_path: Path) -> None
         agy_bin=str(fake_agy),
         settings_path=str(tmp_path / "settings.json"),
         workspace=str(tmp_path),
-        mcp_config_path=str(tmp_path / "mcp.json"),
+        mcp_config_path=str(mcp_cfg),
     )
     server, port, _ = await _start_bridge(cfg)
     try:
@@ -380,6 +389,7 @@ async def _test_concurrent_duplicate_turn0_spawns_once(tmp_path: Path) -> None:
         print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-dup", "status": "SUCCESS", "response": "Done"}}}}), flush=True)
         """,
     )
+    mcp_cfg = _make_mcp_config(tmp_path, "http://127.0.0.1:1/api/mcp")
     cfg = agy_bridge.BridgeConfig(
         host="127.0.0.1",
         port=0,
@@ -387,7 +397,7 @@ async def _test_concurrent_duplicate_turn0_spawns_once(tmp_path: Path) -> None:
         agy_bin=str(fake_agy),
         settings_path=str(tmp_path / "settings.json"),
         workspace=str(tmp_path),
-        mcp_config_path=str(tmp_path / "mcp.json"),
+        mcp_config_path=str(mcp_cfg),
     )
     server, port, _ = await _start_bridge(cfg)
     try:
@@ -438,6 +448,7 @@ async def _test_cancelled_turn0_kills_subprocess_and_blocks_retry_without_spawn(
         time.sleep(30)
         """,
     )
+    mcp_cfg = _make_mcp_config(tmp_path, "http://127.0.0.1:1/api/mcp")
     cfg = agy_bridge.BridgeConfig(
         host="127.0.0.1",
         port=0,
@@ -445,7 +456,7 @@ async def _test_cancelled_turn0_kills_subprocess_and_blocks_retry_without_spawn(
         agy_bin=str(fake_agy),
         settings_path=str(tmp_path / "settings.json"),
         workspace=str(tmp_path),
-        mcp_config_path=str(tmp_path / "mcp.json"),
+        mcp_config_path=str(mcp_cfg),
     )
     server, port, _ = await _start_bridge(cfg)
     try:
@@ -511,6 +522,7 @@ def test_malformed_session_field_types_rejected_400(tmp_path: Path) -> None:
 
 async def _test_malformed_session_field_types_rejected_400(tmp_path: Path) -> None:
     fake_agy = _make_fake_agy(tmp_path, "import sys; sys.exit(0)")
+    mcp_cfg = _make_mcp_config(tmp_path, "http://127.0.0.1:1/api/mcp")
     cfg = agy_bridge.BridgeConfig(
         host="127.0.0.1",
         port=0,
@@ -518,7 +530,7 @@ async def _test_malformed_session_field_types_rejected_400(tmp_path: Path) -> No
         agy_bin=str(fake_agy),
         settings_path=str(tmp_path / "settings.json"),
         workspace=str(tmp_path),
-        mcp_config_path=str(tmp_path / "nonexistent.json"),
+        mcp_config_path=str(mcp_cfg),
     )
     server, port, _ = await _start_bridge(cfg)
     try:
@@ -554,6 +566,7 @@ async def _test_large_tool_event_over_64kb_succeeds(tmp_path: Path) -> None:
         print(json.dumps({"event": "result", "result": {"conversation_id": "agy-big", "status": "SUCCESS", "response": "24 degrees."}}), flush=True)
         """,
     )
+    mcp_cfg = _make_mcp_config(tmp_path, "http://127.0.0.1:1/api/mcp")
     cfg = agy_bridge.BridgeConfig(
         host="127.0.0.1",
         port=0,
@@ -561,7 +574,7 @@ async def _test_large_tool_event_over_64kb_succeeds(tmp_path: Path) -> None:
         agy_bin=str(fake_agy),
         settings_path=str(tmp_path / "settings.json"),
         workspace=str(tmp_path),
-        mcp_config_path=str(tmp_path / "nonexistent.json"),
+        mcp_config_path=str(mcp_cfg),
     )
     server, port, _ = await _start_bridge(cfg)
     try:
@@ -601,6 +614,7 @@ async def _test_queued_continuation_disconnect_before_lock_never_spawns(tmp_path
         print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-q", "status": "SUCCESS", "response": "ok"}}}}), flush=True)
         """,
     )
+    mcp_cfg = _make_mcp_config(tmp_path, "http://127.0.0.1:1/api/mcp")
     cfg = agy_bridge.BridgeConfig(
         host="127.0.0.1",
         port=0,
@@ -608,7 +622,7 @@ async def _test_queued_continuation_disconnect_before_lock_never_spawns(tmp_path
         agy_bin=str(fake_agy),
         settings_path=str(tmp_path / "settings.json"),
         workspace=str(tmp_path),
-        mcp_config_path=str(tmp_path / "nonexistent.json"),
+        mcp_config_path=str(mcp_cfg),
     )
     server, port, _ = await _start_bridge(cfg)
     try:
@@ -704,6 +718,7 @@ def test_nul_byte_in_message_rejected_400_before_sse(tmp_path: Path) -> None:
 
 async def _test_nul_byte_in_message_rejected_400_before_sse(tmp_path: Path) -> None:
     fake_agy = _make_fake_agy(tmp_path, "import sys; sys.exit(0)")
+    mcp_cfg = _make_mcp_config(tmp_path, "http://127.0.0.1:1/api/mcp")
     cfg = agy_bridge.BridgeConfig(
         host="127.0.0.1",
         port=0,
@@ -711,7 +726,7 @@ async def _test_nul_byte_in_message_rejected_400_before_sse(tmp_path: Path) -> N
         agy_bin=str(fake_agy),
         settings_path=str(tmp_path / "settings.json"),
         workspace=str(tmp_path),
-        mcp_config_path=str(tmp_path / "nonexistent.json"),
+        mcp_config_path=str(mcp_cfg),
     )
     server, port, _ = await _start_bridge(cfg)
     try:
@@ -760,7 +775,12 @@ def test_config_admin_prefix_rejected_in_health_and_local_policy(tmp_path: Path)
     mcp_cfg = {
         "mcpServers": {
             "homeassistant": {
-                "serverUrl": "http://127.0.0.1:8123/api/mcp",
+                "serverUrl": "http://127.0.0.1:8123/api/mcp/assist",
+                "enabledTools": [
+                    "homeassistant__GetLiveContext",
+                    "intent__HassTurnOn",
+                    "config__reload_config_entry",
+                ],
                 "tools": {
                     "homeassistant__GetLiveContext": {"eager": True},
                     "intent__HassTurnOn": {"eager": True},
@@ -790,3 +810,17 @@ def test_config_admin_prefix_rejected_in_health_and_local_policy(tmp_path: Path)
         )
     )
     assert srv._validate_local_mcp_policy() is not None
+
+    # Missing enabledTools or missing file must fail closed
+    srv_missing = agy_bridge.AgyBridgeServer(
+        agy_bridge.BridgeConfig(
+            host="127.0.0.1",
+            port=0,
+            token="tok",
+            agy_bin="/bin/true",
+            settings_path=str(tmp_path / "s.json"),
+            workspace=str(tmp_path),
+            mcp_config_path=str(tmp_path / "missing.json"),
+        )
+    )
+    assert srv_missing._validate_local_mcp_policy() is not None

@@ -41,9 +41,10 @@ Home Assistant Assist
 
 ### 2. Enable Home Assistant's Built-in MCP Server
 
-1. Go to **Settings → Devices & services → Add integration → Model Context Protocol Server**.
-2. Select **only** the **Assist** LLM API (keep `all_llm_apis` disabled) and ensure **Read-only** is **disabled** (read + write Assist tools are required by `/health`).
-3. Create a dedicated **non-admin** Long-Lived Access Token in Home Assistant (works when MCP `require_admin` is disabled).
+1. Go to **Settings → Devices & services → Add integration → Model Context Protocol Server** (or **Settings → System → AI** in Home Assistant `2026.11+`).
+2. Open the MCP Server integration options: ensure **Read-only** is **disabled** (read + write Assist tools are required by `/health`), and disable **Require administrator** if using a dedicated non-admin token.
+3. Copy the **Device control (Assist)** MCP endpoint URL (`http://127.0.0.1:8123/api/mcp/assist` on Home Assistant `2026.11+`, or `/api/mcp` when configured strictly for `assist` with `all_llm_apis=false`).
+4. Create a dedicated **non-admin** Long-Lived Access Token in Home Assistant.
 
 ### 3. Install `agy` and `agy-bridge` on the Home Assistant Host
 
@@ -61,7 +62,7 @@ Home Assistant Assist
    ```bash
    sudo -u agy-assist -H /usr/local/bin/agy login --no-browser
    ```
-4. Provision `/var/lib/agy-assist/.gemini/config/mcp_config.json` (`chmod 0600`, owned `agy-assist:agy-assist`) with `serverUrl: "http://127.0.0.1:8123/api/mcp"`, your `Authorization: Bearer <HA_TOKEN>` header, and `"eager": true` for your Assist tools (especially `homeassistant__GetLiveContext`, `intent__HassTurnOn`, and `intent__HassTurnOff`). Never pass the bearer token on a command line.
+4. Provision `/var/lib/agy-assist/.gemini/config/mcp_config.json` (`chmod 0600`, owned `agy-assist:agy-assist`) with `serverUrl: "http://127.0.0.1:8123/api/mcp/assist"`, your `Authorization: Bearer <HA_TOKEN>` header, an explicit `enabledTools` allowlist of your Assist tools, and `"eager": true` for those tools (including `homeassistant__GetLiveContext`, `intent__HassTurnOn`, and `intent__HassTurnOff`). Never pass the bearer token on a command line.
 5. Install the bridge files from `bridge/`:
    - Copy `bridge/agy_bridge.py` to `/opt/agy-bridge/agy_bridge.py`.
    - Copy `bridge/agy-settings.json` to `/var/lib/agy-assist/agy-settings.json` (`root:agy-assist`, `0640`).
