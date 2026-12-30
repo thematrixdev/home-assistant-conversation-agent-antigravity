@@ -730,3 +730,58 @@ async def _test_nul_byte_in_message_rejected_400_before_sse(tmp_path: Path) -> N
     finally:
         server.close()
         await server.wait_closed()
+
+
+def test_locked_inflight_session_pinned_during_lru_eviction() -> None:
+    asyncio.run(_test_locked_inflight_session_pinned_during_lru_eviction())
+
+
+async def _test_locked_inflight_session_pinned_during_lru_eviction() -> None:
+    store = agy_bridge.SessionStore(max_sessions=3, ttl=3600.0)
+    k0 = ("e", "b", "u", "inflight")
+    lock = store.lock_for(k0)
+    await lock.acquire()
+    try:
+        store.put(k0, agy_bridge.SessionRecord("retired_uncertain", None, 0, 1.0))
+        for i in range(10):
+            store.put(("e", "b", "u", f"other-{i}"), agy_bridge.SessionRecord("active", f"a-{i}", 1, 1.0))
+        # In-flight locked key must never be evicted
+        assert store.get(k0) is not None
+    finally:
+        lock.release()
+
+
+def test_config_admin_prefix_rejected_in_health_and_local_policy(tmp_path: Path) -> None:
+    mcp_cfg = {
+        "mcpServers": {
+            "homeassistant": {
+                "serverUrl": "http://127.0.0.1:8123/api/mcp",
+                "tools": {
+                    "homeassistant__GetLiveContext": {"eager": True},
+                    "intent__HassTurnOn": {"eager": True},
+                    "config__reload_config_entry": {"eager": True},
+                },
+            }
+        }
+    }
+    res = agy_bridge.evaluate_mcp_config_and_tools(
+        mcp_cfg,
+        ["homeassistant__GetLiveContext", "intent__HassTurnOn", "config__reload_config_entry"],
+    )
+    assert res["mcp_ok"] is False
+    assert "admin" in res["reason"]
+
+    cfg_path = tmp_path / "mcp_config.json"
+    cfg_path.write_text(json.dumps(mcp_cfg), encoding="utf-8")
+    srv = agy_bridge.AgyBridgeServer(
+        agy_bridge.BridgeConfig(
+            host="127.0.0.1",
+            port=0,
+            token="tok",
+            agy_bin="/bin/true",
+            settings_path=str(tmp_path / "s.json"),
+            workspace=str(tmp_path),
+            mcp_config_path=str(cfg_path),
+        )
+    )
+    assert srv._validate_local_mcp_policy() is not None

@@ -8,7 +8,7 @@
     ],
     "deny": [
       "mcp(homeassistant/homeassistant__call_action)",
-      "mcp(homeassistant/config__*)",
+      "mcp(homeassistant/config__reload_config_entry)",
       "command(*)",
       "read_file(*)",
       "write_file(*)",

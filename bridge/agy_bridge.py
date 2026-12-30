@@ -37,6 +37,16 @@ REQUIRED_WRITE_TOOLS = (
 DISALLOWED_ADMIN_TOOLS = (
     "homeassistant__call_action",
 )
+DISALLOWED_ADMIN_PREFIXES = (
+    "config__",
+)
+
+
+def is_disallowed_admin_tool(name: str) -> bool:
+    """Return True if an MCP tool name belongs to an administrative toolset."""
+    return name in DISALLOWED_ADMIN_TOOLS or any(
+        name.startswith(prefix) for prefix in DISALLOWED_ADMIN_PREFIXES
+    )
 
 
 def default_mcp_config_path() -> str:
@@ -113,6 +123,7 @@ class SessionStore:
             key
             for key, rec in self._records.items()
             if (now - rec.updated_at) > self._ttl
+            and not (self._locks.get(key) is not None and self._locks[key].locked())
         ]
         for key in expired:
             self._records.pop(key, None)
@@ -134,10 +145,16 @@ class SessionStore:
         self._evict_expired(now)
         self._records[key] = record
         self._records.move_to_end(key)
-        while len(self._records) > self._max_sessions:
-            old_key, _ = self._records.popitem(last=False)
-            lock = self._locks.get(old_key)
-            if lock is not None and not lock.locked():
+        if len(self._records) > self._max_sessions:
+            evictable = [
+                old_key
+                for old_key in self._records
+                if old_key != key
+                and not (self._locks.get(old_key) is not None and self._locks[old_key].locked())
+            ]
+            to_drop = len(self._records) - self._max_sessions
+            for old_key in evictable[:to_drop]:
+                self._records.pop(old_key, None)
                 self._locks.pop(old_key, None)
 
 
@@ -281,7 +298,7 @@ def evaluate_mcp_config_and_tools(
 
     read_ready = _is_ready(REQUIRED_READ_TOOL)
     write_ready = any(_is_ready(name) for name in REQUIRED_WRITE_TOOLS)
-    admin_exposed = [name for name in DISALLOWED_ADMIN_TOOLS if name in effective]
+    admin_exposed = [name for name in effective if is_disallowed_admin_tool(name)]
 
     reason: str | None = None
     if admin_exposed:
@@ -462,13 +479,14 @@ class AgyBridgeServer:
         tools_cfg = ha_entry.get("tools") if isinstance(ha_entry.get("tools"), dict) else {}
         enabled_tools = ha_entry.get("enabledTools")
         disabled_tools = set(ha_entry.get("disabledTools") or [])
-        for disallowed in DISALLOWED_ADMIN_TOOLS:
-            if isinstance(enabled_tools, list) and disallowed not in enabled_tools:
+        for tool_name in tools_cfg:
+            if not is_disallowed_admin_tool(tool_name):
                 continue
-            if disallowed in disabled_tools:
+            if isinstance(enabled_tools, list) and tool_name not in enabled_tools:
                 continue
-            if disallowed in tools_cfg:
-                return f"disallowed admin tool {disallowed} configured in MCP config"
+            if tool_name in disabled_tools:
+                continue
+            return f"disallowed admin tool {tool_name} configured in MCP config"
         return None
 
     async def _handle_health(self, writer: asyncio.StreamWriter) -> None:
